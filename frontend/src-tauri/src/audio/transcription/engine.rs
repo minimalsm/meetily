@@ -146,10 +146,22 @@ pub async fn validate_transcription_model_ready<R: Runtime>(app: &AppHandle<R>) 
             info!("✅ RunPod configuration valid for endpoint: {}", config.model);
             Ok(())
         }
+        "websocket" => {
+            info!("🔍 Validating WebSocket streaming configuration...");
+            let (host, _model_name) = super::vllm_provider::WebSocketProvider::parse_model_field(&config.model);
+            if host.is_empty() {
+                return Err("WebSocket URL not configured. Please enter your WebSocket URL in settings.".to_string());
+            }
+            if !host.starts_with("ws://") && !host.starts_with("wss://") {
+                return Err(format!("WebSocket URL must start with ws:// or wss://, got '{}'", host));
+            }
+            info!("✅ WebSocket configuration valid for URL: {}", host);
+            Ok(())
+        }
         other => {
             warn!("❌ Unsupported transcription provider for local recording: {}", other);
             Err(format!(
-                "Provider '{}' is not supported for local transcription. Please select 'localWhisper' or 'parakeet'.",
+                "Provider '{}' is not supported for local transcription. Please select 'localWhisper', 'parakeet', 'runpod', or 'websocket'.",
                 other
             ))
         }
@@ -234,6 +246,14 @@ pub async fn get_or_init_transcription_engine<R: Runtime>(
                 .map_err(|e| format!("Failed to create RunPod provider: {}", e))?;
             Ok(TranscriptionEngine::Provider(Arc::new(provider)))
         }
+        "websocket" => {
+            info!("🔌 Initializing WebSocket streaming transcription engine");
+            let (host, model_name) = super::vllm_provider::WebSocketProvider::parse_model_field(&config.model);
+            let api_key = config.api_key.filter(|k| !k.is_empty());
+            let provider = super::vllm_provider::WebSocketProvider::new(host, model_name, api_key)
+                .map_err(|e| format!("Failed to create WebSocket provider: {}", e))?;
+            Ok(TranscriptionEngine::Provider(Arc::new(provider)))
+        }
         "localWhisper" => {
             info!("🎤 Initializing Whisper transcription engine");
             let whisper_engine = get_or_init_whisper(app).await?;
@@ -241,7 +261,7 @@ pub async fn get_or_init_transcription_engine<R: Runtime>(
         }
         other => {
             Err(format!(
-                "Unsupported transcription provider '{}'. Supported: parakeet, localWhisper, runpod.",
+                "Unsupported transcription provider '{}'. Supported: parakeet, localWhisper, runpod, websocket.",
                 other
             ))
         }
