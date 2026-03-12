@@ -135,10 +135,33 @@ pub async fn validate_transcription_model_ready<R: Runtime>(app: &AppHandle<R>) 
                 }
             }
         }
+        "runpod" => {
+            info!("🔍 Validating RunPod configuration...");
+            if config.model.is_empty() {
+                return Err("RunPod endpoint ID not configured. Please enter your endpoint ID in settings.".to_string());
+            }
+            if config.api_key.as_ref().map_or(true, |k| k.is_empty()) {
+                return Err("RunPod API key not configured. Please enter your API key in settings.".to_string());
+            }
+            info!("✅ RunPod configuration valid for endpoint: {}", config.model);
+            Ok(())
+        }
+        "websocket" => {
+            info!("🔍 Validating WebSocket streaming configuration...");
+            let (host, _model_name) = super::vllm_provider::WebSocketProvider::parse_model_field(&config.model);
+            if host.is_empty() {
+                return Err("WebSocket URL not configured. Please enter your WebSocket URL in settings.".to_string());
+            }
+            if !host.starts_with("ws://") && !host.starts_with("wss://") {
+                return Err(format!("WebSocket URL must start with ws:// or wss://, got '{}'", host));
+            }
+            info!("✅ WebSocket configuration valid for URL: {}", host);
+            Ok(())
+        }
         other => {
             warn!("❌ Unsupported transcription provider for local recording: {}", other);
             Err(format!(
-                "Provider '{}' is not supported for local transcription. Please select 'localWhisper' or 'parakeet'.",
+                "Provider '{}' is not supported for local transcription. Please select 'localWhisper', 'parakeet', 'runpod', or 'websocket'.",
                 other
             ))
         }
@@ -212,10 +235,35 @@ pub async fn get_or_init_transcription_engine<R: Runtime>(
                 }
             }
         }
-        "localWhisper" | _ => {
+        "runpod" => {
+            info!("☁️ Initializing RunPod transcription engine");
+            let endpoint_id = config.model.clone();
+            let api_key = config.api_key.unwrap_or_default();
+            if endpoint_id.is_empty() || api_key.is_empty() {
+                return Err("RunPod endpoint ID and API key must be configured in settings.".to_string());
+            }
+            let provider = super::runpod_provider::RunPodProvider::new(endpoint_id, api_key)
+                .map_err(|e| format!("Failed to create RunPod provider: {}", e))?;
+            Ok(TranscriptionEngine::Provider(Arc::new(provider)))
+        }
+        "websocket" => {
+            info!("🔌 Initializing WebSocket streaming transcription engine");
+            let (host, model_name) = super::vllm_provider::WebSocketProvider::parse_model_field(&config.model);
+            let api_key = config.api_key.filter(|k| !k.is_empty());
+            let provider = super::vllm_provider::WebSocketProvider::new(host, model_name, api_key)
+                .map_err(|e| format!("Failed to create WebSocket provider: {}", e))?;
+            Ok(TranscriptionEngine::Provider(Arc::new(provider)))
+        }
+        "localWhisper" => {
             info!("🎤 Initializing Whisper transcription engine");
             let whisper_engine = get_or_init_whisper(app).await?;
             Ok(TranscriptionEngine::Whisper(whisper_engine))
+        }
+        other => {
+            Err(format!(
+                "Unsupported transcription provider '{}'. Supported: parakeet, localWhisper, runpod, websocket.",
+                other
+            ))
         }
     }
 }

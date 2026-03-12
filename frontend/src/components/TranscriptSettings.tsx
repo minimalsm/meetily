@@ -10,7 +10,7 @@ import { ParakeetModelManager } from './ParakeetModelManager';
 
 
 export interface TranscriptModelProps {
-    provider: 'localWhisper' | 'parakeet' | 'deepgram' | 'elevenLabs' | 'groq' | 'openai';
+    provider: 'localWhisper' | 'parakeet' | 'runpod' | 'websocket' | 'deepgram' | 'elevenLabs' | 'groq' | 'openai';
     model: string;
     apiKey?: string | null;
 }
@@ -37,6 +37,12 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
         if (transcriptModelConfig.provider === 'localWhisper' || transcriptModelConfig.provider === 'parakeet') {
             setApiKey(null);
         }
+        if (transcriptModelConfig.provider === 'runpod') {
+            fetchApiKey('runpod');
+        }
+        if (transcriptModelConfig.provider === 'websocket') {
+            fetchApiKey('websocket');
+        }
     }, [transcriptModelConfig.provider]);
 
     const fetchApiKey = async (provider: string) => {
@@ -53,18 +59,58 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
     const modelOptions = {
         localWhisper: [], // Model selection handled by ModelManager component
         parakeet: [], // Model selection handled by ParakeetModelManager component
+        runpod: [], // Endpoint ID handled by text input
+        'websocket': [], // Host + model handled by text inputs
         deepgram: ['nova-2-phonecall'],
         elevenLabs: ['eleven_multilingual_v2'],
         groq: ['llama-3.3-70b-versatile'],
         openai: ['gpt-4o'],
     };
-    const requiresApiKey = transcriptModelConfig.provider === 'deepgram' || transcriptModelConfig.provider === 'elevenLabs' || transcriptModelConfig.provider === 'openai' || transcriptModelConfig.provider === 'groq';
+    const requiresApiKey = transcriptModelConfig.provider === 'runpod' || transcriptModelConfig.provider === 'websocket' || transcriptModelConfig.provider === 'deepgram' || transcriptModelConfig.provider === 'elevenLabs' || transcriptModelConfig.provider === 'openai' || transcriptModelConfig.provider === 'groq';
 
     const handleInputClick = () => {
         if (isApiKeyLocked) {
             setIsLockButtonVibrating(true);
             setTimeout(() => setIsLockButtonVibrating(false), 500);
         }
+    };
+
+    // Save RunPod config to database
+    const saveRunpodConfig = async (endpointId: string, runpodApiKey?: string) => {
+        try {
+            await invoke('api_save_transcript_config', {
+                provider: 'runpod',
+                model: endpointId,
+                apiKey: runpodApiKey ?? null,
+            });
+            console.log('[TranscriptSettings] RunPod config saved');
+        } catch (err) {
+            console.error('[TranscriptSettings] Failed to save RunPod config:', err);
+        }
+    };
+
+    // Save WebSocket streaming config to database (host::model combined in model field)
+    const saveWsConfig = async (host: string, modelName: string, wsApiKey?: string) => {
+        const combined = modelName ? `${host}::${modelName}` : host;
+        try {
+            await invoke('api_save_transcript_config', {
+                provider: 'websocket',
+                model: combined,
+                apiKey: wsApiKey ?? null,
+            });
+            console.log('[TranscriptSettings] WebSocket config saved');
+        } catch (err) {
+            console.error('[TranscriptSettings] Failed to save WebSocket config:', err);
+        }
+    };
+
+    // Parse WebSocket model field into host + model name
+    const parseWsModel = (model: string) => {
+        const idx = model.indexOf('::');
+        if (idx >= 0) {
+            return { host: model.substring(0, idx), modelName: model.substring(idx + 2) };
+        }
+        return { host: model, modelName: '' };
     };
 
     const handleWhisperModelSelect = (modelName: string) => {
@@ -112,7 +158,23 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
                                 onValueChange={(value) => {
                                     const provider = value as TranscriptModelProps['provider'];
                                     setUiProvider(provider);
-                                    if (provider !== 'localWhisper' && provider !== 'parakeet') {
+                                    if (provider === 'runpod') {
+                                        const existingEndpointId = transcriptModelConfig.provider === 'runpod' ? transcriptModelConfig.model : '';
+                                        setTranscriptModelConfig({
+                                            ...transcriptModelConfig,
+                                            provider: 'runpod',
+                                            model: existingEndpointId,
+                                        });
+                                        fetchApiKey('runpod');
+                                    } else if (provider === 'websocket') {
+                                        const existingModel = transcriptModelConfig.provider === 'websocket' ? transcriptModelConfig.model : '';
+                                        setTranscriptModelConfig({
+                                            ...transcriptModelConfig,
+                                            provider: 'websocket',
+                                            model: existingModel,
+                                        });
+                                        fetchApiKey('websocket');
+                                    } else if (provider !== 'localWhisper' && provider !== 'parakeet') {
                                         fetchApiKey(provider);
                                     }
                                 }}
@@ -123,6 +185,8 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
                                 <SelectContent>
                                     <SelectItem value="parakeet">⚡ Parakeet (Recommended - Real-time / Accurate)</SelectItem>
                                     <SelectItem value="localWhisper">🏠 Local Whisper (High Accuracy)</SelectItem>
+                                    <SelectItem value="runpod">☁️ RunPod (Remote GPU)</SelectItem>
+                                    <SelectItem value="websocket">🔌 WebSocket Streaming (Self-hosted)</SelectItem>
                                     {/* <SelectItem value="deepgram">☁️ Deepgram (Backup)</SelectItem>
                                     <SelectItem value="elevenLabs">☁️ ElevenLabs</SelectItem>
                                     <SelectItem value="groq">☁️ Groq</SelectItem>
@@ -130,7 +194,7 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
                                 </SelectContent>
                             </Select>
 
-                            {uiProvider !== 'localWhisper' && uiProvider !== 'parakeet' && (
+                            {uiProvider !== 'localWhisper' && uiProvider !== 'parakeet' && uiProvider !== 'runpod' && uiProvider !== 'websocket' && (
                                 <Select
                                     value={transcriptModelConfig.model}
                                     onValueChange={(value) => {
@@ -172,6 +236,97 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
                         </div>
                     )}
 
+                    {uiProvider === 'runpod' && (
+                        <div className="mt-4">
+                            <Label className="block text-sm font-medium text-gray-700 mb-1">
+                                RunPod Endpoint ID
+                            </Label>
+                            <div className="mx-1">
+                                <Input
+                                    type="text"
+                                    className="focus:ring-1 focus:ring-blue-500 focus:border-blue-500"
+                                    value={transcriptModelConfig.provider === 'runpod' ? transcriptModelConfig.model : ''}
+                                    onChange={(e) => {
+                                        setTranscriptModelConfig({
+                                            ...transcriptModelConfig,
+                                            provider: 'runpod',
+                                            model: e.target.value,
+                                        });
+                                    }}
+                                    onBlur={(e) => {
+                                        saveRunpodConfig(e.target.value);
+                                    }}
+                                    placeholder="e.g. abc123def"
+                                />
+                                <p className="text-xs text-gray-500 mt-1">
+                                    Find this in your RunPod dashboard under Serverless &gt; Endpoints
+                                </p>
+                            </div>
+                        </div>
+                    )}
+
+                    {uiProvider === 'websocket' && (
+                        <div className="mt-4 space-y-3">
+                            <div>
+                                <Label className="block text-sm font-medium text-gray-700 mb-1">
+                                    WebSocket Host URL
+                                </Label>
+                                <div className="mx-1">
+                                    <Input
+                                        type="text"
+                                        className="focus:ring-1 focus:ring-blue-500 focus:border-blue-500"
+                                        value={transcriptModelConfig.provider === 'websocket' ? parseWsModel(transcriptModelConfig.model).host : ''}
+                                        onChange={(e) => {
+                                            const { modelName } = parseWsModel(transcriptModelConfig.model);
+                                            const combined = modelName ? `${e.target.value}::${modelName}` : e.target.value;
+                                            setTranscriptModelConfig({
+                                                ...transcriptModelConfig,
+                                                provider: 'websocket',
+                                                model: combined,
+                                            });
+                                        }}
+                                        onBlur={() => {
+                                            const { host, modelName } = parseWsModel(transcriptModelConfig.model);
+                                            saveWsConfig(host, modelName);
+                                        }}
+                                        placeholder="ws://192.168.1.100:8000/v1/realtime"
+                                    />
+                                    <p className="text-xs text-gray-500 mt-1">
+                                        Full WebSocket URL of your transcription server (must start with ws:// or wss://)
+                                    </p>
+                                </div>
+                            </div>
+                            <div>
+                                <Label className="block text-sm font-medium text-gray-700 mb-1">
+                                    Model Name
+                                </Label>
+                                <div className="mx-1">
+                                    <Input
+                                        type="text"
+                                        className="focus:ring-1 focus:ring-blue-500 focus:border-blue-500"
+                                        value={transcriptModelConfig.provider === 'websocket' ? parseWsModel(transcriptModelConfig.model).modelName : ''}
+                                        onChange={(e) => {
+                                            const { host } = parseWsModel(transcriptModelConfig.model);
+                                            const combined = e.target.value ? `${host}::${e.target.value}` : host;
+                                            setTranscriptModelConfig({
+                                                ...transcriptModelConfig,
+                                                provider: 'websocket',
+                                                model: combined,
+                                            });
+                                        }}
+                                        onBlur={() => {
+                                            const { host, modelName } = parseWsModel(transcriptModelConfig.model);
+                                            saveWsConfig(host, modelName);
+                                        }}
+                                        placeholder="mistralai/Voxtral-Mini-4B-Realtime-2602"
+                                    />
+                                    <p className="text-xs text-gray-500 mt-1">
+                                        Model name on your server (leave empty for default)
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+                    )}
 
                     {requiresApiKey && (
                         <div>
@@ -185,6 +340,15 @@ export function TranscriptSettings({ transcriptModelConfig, setTranscriptModelCo
                                         }`}
                                     value={apiKey || ''}
                                     onChange={(e) => setApiKey(e.target.value)}
+                                    onBlur={(e) => {
+                                        if (uiProvider === 'runpod' && !isApiKeyLocked) {
+                                            saveRunpodConfig(transcriptModelConfig.model, e.target.value);
+                                        }
+                                        if (uiProvider === 'websocket' && !isApiKeyLocked) {
+                                            const { host, modelName } = parseWsModel(transcriptModelConfig.model);
+                                            saveWsConfig(host, modelName, e.target.value);
+                                        }
+                                    }}
                                     disabled={isApiKeyLocked}
                                     onClick={handleInputClick}
                                     placeholder="Enter your API key"
